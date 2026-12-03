@@ -21,7 +21,7 @@ module "vpc" {
   enable_dns_hostnames    = true
   enable_dns_support      = true
   create_igw              = true
-  map_public_ip_on_launch = true
+  map_public_ip_on_launch = false
   enable_nat_gateway      = false
   single_nat_gateway      = false
   one_nat_gateway_per_az  = false
@@ -40,10 +40,17 @@ module "datasync_sg" {
   ingress_rules = []
   egress_rules = [
     {
-      description = "Allow all outbound traffic for DataSync ENIs"
-      from_port   = 0
-      to_port     = 0
-      protocol    = "-1"
+      description = "Allow outbound NFS traffic to EFS mount targets in private subnets"
+      from_port   = 2049
+      to_port     = 2049
+      protocol    = "tcp"
+      cidr_blocks = var.private_subnets
+    },
+    {
+      description = "Allow outbound HTTPS traffic for AWS DataSync control plane and S3 endpoint"
+      from_port   = 443
+      to_port     = 443
+      protocol    = "tcp"
       cidr_blocks = ["0.0.0.0/0"]
     }
   ]
@@ -58,15 +65,6 @@ module "efs_sg" {
   vpc_id = module.vpc.vpc_id
   ingress_rules = [
     {
-      description     = "NFS access from VPC CIDR"
-      from_port       = 2049
-      to_port         = 2049
-      protocol        = "tcp"
-      security_groups = []
-      cidr_blocks     = ["10.0.0.0/16"]
-      self            = false
-    },
-    {
       description     = "NFS access from DataSync SG"
       from_port       = 2049
       to_port         = 2049
@@ -76,30 +74,42 @@ module "efs_sg" {
       self            = false
     },
     {
-      description     = "NFS access within EFS SG"
+      description     = "NFS access within EFS SG (EC2 mount instance to EFS)"
       from_port       = 2049
       to_port         = 2049
       protocol        = "tcp"
       security_groups = []
       cidr_blocks     = []
       self            = true
-    },
-    {
-      description     = "SSH access from VPC"
-      from_port       = 22
-      to_port         = 22
-      protocol        = "tcp"
-      security_groups = []
-      cidr_blocks     = ["10.0.0.0/16"]
-      self            = false
     }
   ]
   egress_rules = [
     {
-      description = "Allow all outbound traffic"
-      from_port   = 0
-      to_port     = 0
-      protocol    = "-1"
+      description = "Allow outbound NFS traffic to EFS mount targets in private subnets"
+      from_port   = 2049
+      to_port     = 2049
+      protocol    = "tcp"
+      cidr_blocks = var.private_subnets
+    },
+    {
+      description = "Allow outbound DNS (TCP) within VPC"
+      from_port   = 53
+      to_port     = 53
+      protocol    = "tcp"
+      cidr_blocks = ["10.0.0.0/16"]
+    },
+    {
+      description = "Allow outbound DNS (UDP) within VPC"
+      from_port   = 53
+      to_port     = 53
+      protocol    = "udp"
+      cidr_blocks = ["10.0.0.0/16"]
+    },
+    {
+      description = "Allow outbound HTTPS for AWS APIs and SSM endpoints"
+      from_port   = 443
+      to_port     = 443
+      protocol    = "tcp"
       cidr_blocks = ["0.0.0.0/0"]
     }
   ]
@@ -109,14 +119,37 @@ module "efs_sg" {
 }
 
 module "efs" {
-  source             = "./modules/efs"
-  name               = "efs-datasync"
-  creation_token     = "efs"
-  encrypted          = true
-  performance_mode   = "generalPurpose"
-  throughput_mode    = "bursting"
-  subnet_ids         = module.vpc.private_subnets
-  security_group_ids = [module.efs_sg.id]
+  source               = "./modules/efs"
+  name                 = "efs-datasync"
+  creation_token       = "efs"
+  encrypted            = true
+  performance_mode     = "generalPurpose"
+  throughput_mode      = "bursting"
+  subnet_ids           = module.vpc.private_subnets
+  security_group_ids   = [module.efs_sg.id]
+  enable_backup_policy = true
+  backup_policy_status = "ENABLED"
+  policy = var.enforce_efs_tls_policy ? jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DenyNonTLSEFSMounts"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action = [
+          "elasticfilesystem:ClientMount",
+          "elasticfilesystem:ClientWrite",
+          "elasticfilesystem:ClientRootAccess"
+        ]
+        Resource = "*"
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      }
+    ]
+  }) : null
 
   # create_access_point = true
   # access_point_posix_user = {
@@ -335,10 +368,25 @@ module "destination_bucket" {
           "s3:PutObjectTagging"
         ]
         Resource = "arn:aws:s3:::${local.bucket_name}/*"
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          "arn:aws:s3:::${local.bucket_name}",
+          "arn:aws:s3:::${local.bucket_name}/*"
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
       }
     ]
   })
-  force_destroy = true
+  force_destroy = var.bucket_force_destroy
   bucket_notification = {
     queue           = []
     lambda_function = []
@@ -348,7 +396,6 @@ module "destination_bucket" {
 # -----------------------------------------------------------------------------------------
 # DataSync Configuration
 # -----------------------------------------------------------------------------------------
-# CloudWatch Log Group
 module "datasync_logs" {
   source            = "./modules/cloudwatch/cloudwatch-log-group"
   log_group_name    = "/aws/datasync/efs-to-s3-sync"

@@ -37,3 +37,16 @@ variable "ami_name" {
   type        = string
   default     = "datasync-ami*"
 }
+
+variable "bucket_force_destroy" {
+  description = "Allow destroying a non-empty destination S3 bucket (keep false in production)"
+  type        = bool
+  default     = false
+}
+
+variable "enforce_efs_tls_policy" {
+  description = "Enforce TLS in-transit on EFS via file system policy (requires amazon-efs-utils / mount.efs on clients)"
+  type        = bool
+  default     = false
+}
+

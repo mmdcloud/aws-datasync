@@ -15,9 +15,10 @@ variable "ingress_rules" {
     from_port       = number
     to_port         = number
     protocol        = string
-    security_groups = list(string)
-    cidr_blocks     = list(string)
-    self            = optional(bool)
+    security_groups = optional(list(string), [])
+    cidr_blocks     = optional(list(string), [])
+    prefix_list_ids = optional(list(string), [])
+    self            = optional(bool, false)
   }))
   default = []
 }
@@ -25,11 +26,14 @@ variable "ingress_rules" {
 variable "egress_rules" {
   description = "List of egress rules"
   type = list(object({
-    description = optional(string)
-    from_port   = number
-    to_port     = number
-    protocol    = string
-    cidr_blocks = list(string)
+    description     = optional(string)
+    from_port       = number
+    to_port         = number
+    protocol        = string
+    security_groups = optional(list(string), [])
+    cidr_blocks     = optional(list(string), [])
+    prefix_list_ids = optional(list(string), [])
+    self            = optional(bool, false)
   }))
   default = [{
     description = "Allow all outbound traffic"

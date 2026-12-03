@@ -9,6 +9,18 @@ resource "aws_instance" "instance" {
   subnet_id                   = var.subnet_id
   vpc_security_group_ids      = var.security_groups
   iam_instance_profile        = var.instance_profile
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = var.http_tokens
+    http_put_response_hop_limit = var.http_put_response_hop_limit
+  }
+
+  root_block_device {
+    encrypted   = var.root_volume_encrypted
+    volume_type = var.root_volume_type
+  }
+
   tags = {
     Name = var.name
   }

@@ -23,6 +23,7 @@ mkdir -p /mnt/efs
 
 EFS_IP="${efs_ip}"
 EFS_HOST="${efs_id}.efs.${region}.amazonaws.com"
+EFS_ID="${efs_id}"
 
 echo "EFS Mount Target IP: $EFS_IP"
 echo "EFS DNS Hostname: $EFS_HOST"
@@ -34,21 +35,37 @@ MOUNT_OPTS="nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,nor
 for attempt in {1..30}; do
   echo "Mount attempt $attempt/30 at $(date)..."
 
-  # Try mounting via direct Mount Target IP first (fastest, immune to DNS delays, 100% private)
-  if [ -n "$EFS_IP" ]; then
-    echo "Attempting mount via IP: $EFS_IP:/..."
-    if mount -t nfs4 -o "$MOUNT_OPTS" "$EFS_IP:/" /mnt/efs; then
-      echo "Successfully mounted via IP: $EFS_IP:/"
-      MOUNT_SOURCE="$EFS_IP:/"
+  # Prefer TLS-encrypted mount via amazon-efs-utils if installed in AMI
+  if command -v mount.efs >/dev/null 2>&1; then
+    echo "Attempting TLS-encrypted mount via mount.efs: $EFS_ID:/..."
+    if mount -t efs -o tls "$EFS_ID:/" /mnt/efs; then
+      echo "Successfully mounted via TLS: $EFS_ID:/"
+      MOUNT_TYPE="efs"
+      MOUNT_SOURCE="$EFS_ID:/"
+      MOUNT_FSTAB_OPTS="tls,_netdev"
       break
     fi
   fi
 
-  # Fallback: Try mounting via DNS hostname
+  # Fallback 1: Mount via direct private Mount Target IP (immune to DNS delays, 100% private)
+  if [ -n "$EFS_IP" ]; then
+    echo "Attempting mount via IP: $EFS_IP:/..."
+    if mount -t nfs4 -o "$MOUNT_OPTS" "$EFS_IP:/" /mnt/efs; then
+      echo "Successfully mounted via IP: $EFS_IP:/ (Note: install amazon-efs-utils in AMI for TLS mount)"
+      MOUNT_TYPE="nfs4"
+      MOUNT_SOURCE="$EFS_IP:/"
+      MOUNT_FSTAB_OPTS="$MOUNT_OPTS,_netdev"
+      break
+    fi
+  fi
+
+  # Fallback 2: Try mounting via DNS hostname
   echo "Attempting mount via DNS: $EFS_HOST:/..."
   if mount -t nfs4 -o "$MOUNT_OPTS" "$EFS_HOST:/" /mnt/efs; then
     echo "Successfully mounted via DNS: $EFS_HOST:/"
+    MOUNT_TYPE="nfs4"
     MOUNT_SOURCE="$EFS_HOST:/"
+    MOUNT_FSTAB_OPTS="$MOUNT_OPTS,_netdev"
     break
   fi
 
@@ -65,13 +82,13 @@ echo "EFS mounted successfully on /mnt/efs."
 
 # Persist mount in /etc/fstab
 if ! grep -q "/mnt/efs" /etc/fstab; then
-  echo "$${MOUNT_SOURCE:-$EFS_HOST:/} /mnt/efs nfs4 $MOUNT_OPTS,_netdev 0 0" >> /etc/fstab
+  echo "$${MOUNT_SOURCE:-$EFS_HOST:/} /mnt/efs $${MOUNT_TYPE:-nfs4} $${MOUNT_FSTAB_OPTS:-$MOUNT_OPTS,_netdev} 0 0" >> /etc/fstab
 fi
 
 chown ubuntu:ubuntu /mnt/efs
-chmod 777 /mnt/efs
+chmod 750 /mnt/efs
 
-# Generate test files directly on EFS
+# Generate test files directly on EFS with restrictive permissions
 echo "Generating test files on EFS..."
 for i in {1..10}; do
   dd if=/dev/urandom bs=200 count=1 2>/dev/null | base64 > /mnt/efs/file_$i.txt
@@ -80,10 +97,12 @@ done
 sync
 
 chown -R ubuntu:ubuntu /mnt/efs
-chmod -R 777 /mnt/efs
+chmod 750 /mnt/efs
+chmod 640 /mnt/efs/file_*.txt
 
 sync
 
 touch /mnt/efs/.setup-complete
+chmod 640 /mnt/efs/.setup-complete
 echo "Setup complete at $(date). EFS files created:"
 ls -la /mnt/efs/

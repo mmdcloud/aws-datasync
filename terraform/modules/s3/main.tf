@@ -7,6 +7,29 @@ resource "aws_s3_bucket" "bucket" {
   }
 }
 
+# Block all public access
+resource "aws_s3_bucket_public_access_block" "public_access_block" {
+  bucket = aws_s3_bucket.bucket.id
+
+  block_public_acls       = var.block_public_acls
+  block_public_policy     = var.block_public_policy
+  ignore_public_acls      = var.ignore_public_acls
+  restrict_public_buckets = var.restrict_public_buckets
+}
+
+# Server-side encryption configuration
+resource "aws_s3_bucket_server_side_encryption_configuration" "encryption" {
+  bucket = aws_s3_bucket.bucket.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = var.sse_algorithm
+      kms_master_key_id = var.sse_algorithm == "aws:kms" ? var.kms_master_key_id : null
+    }
+    bucket_key_enabled = var.sse_algorithm == "aws:kms"
+  }
+}
+
 # Creating object
 resource "aws_s3_object" "object" {
   count  = length(var.objects)
@@ -41,9 +64,10 @@ resource "aws_s3_bucket_cors_configuration" "cors" {
 
 # Bucket policy
 resource "aws_s3_bucket_policy" "bucket_policy" {
-  count  = var.bucket_policy != "" ? 1 : 0
-  bucket = aws_s3_bucket.bucket.id
-  policy = var.bucket_policy
+  count      = var.bucket_policy != "" ? 1 : 0
+  bucket     = aws_s3_bucket.bucket.id
+  policy     = var.bucket_policy
+  depends_on = [aws_s3_bucket_public_access_block.public_access_block]
 }
 
 # Specifying bucket notification configuration

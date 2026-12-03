@@ -11,6 +11,7 @@ resource "aws_security_group" "this" {
       protocol        = ingress.value.protocol
       security_groups = ingress.value.security_groups
       cidr_blocks     = ingress.value.cidr_blocks
+      prefix_list_ids = ingress.value.prefix_list_ids
       self            = try(ingress.value.self, false)
     }
   }
@@ -18,11 +19,14 @@ resource "aws_security_group" "this" {
   dynamic "egress" {
     for_each = var.egress_rules
     content {
-      description = lookup(egress.value, "description", null)
-      from_port   = egress.value.from_port
-      to_port     = egress.value.to_port
-      protocol    = egress.value.protocol
-      cidr_blocks = egress.value.cidr_blocks
+      description     = lookup(egress.value, "description", null)
+      from_port       = egress.value.from_port
+      to_port         = egress.value.to_port
+      protocol        = egress.value.protocol
+      security_groups = egress.value.security_groups
+      cidr_blocks     = egress.value.cidr_blocks
+      prefix_list_ids = egress.value.prefix_list_ids
+      self            = try(egress.value.self, false)
     }
   }
 
