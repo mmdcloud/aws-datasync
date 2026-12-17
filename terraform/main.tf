@@ -151,18 +151,6 @@ module "efs" {
     ]
   }) : null
 
-  # create_access_point = true
-  # access_point_posix_user = {
-  #   gid = 0
-  #   uid = 0
-  # }
-  # access_point_root_directory = {
-  #   path        = "/mnt/efs"
-  #   owner_gid   = 1000
-  #   owner_uid   = 1000
-  #   permissions = "777"
-  # }
-
   tags = {
     Environment = "prod"
   }
