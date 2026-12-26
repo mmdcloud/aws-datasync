@@ -20,3 +20,9 @@ variable "enable_s3_endpoint" {
   type        = bool
   default     = true
 }
+
+variable "enable_ssm_endpoints" {
+  description = "Enable VPC Interface Endpoints for AWS Systems Manager (ssm, ssmmessages, ec2messages) in the first private subnet"
+  type        = bool
+  default     = false
+}

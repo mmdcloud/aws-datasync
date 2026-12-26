@@ -22,10 +22,11 @@ module "vpc" {
   enable_dns_support      = true
   create_igw              = true
   map_public_ip_on_launch = false
-  enable_nat_gateway      = false
-  single_nat_gateway      = false
+  enable_nat_gateway      = var.enable_nat_gateway
+  single_nat_gateway      = var.enable_nat_gateway
   one_nat_gateway_per_az  = false
   enable_s3_endpoint      = true
+  enable_ssm_endpoints    = var.enable_ssm_endpoints
   tags = {
     Environment = "prod"
     Project     = "efs-to-s3-datasync"
@@ -160,6 +161,7 @@ module "efs" {
 # EC2 Configuration
 # -----------------------------------------------------------------------------------------
 data "aws_ami" "datasync" {
+  count       = var.use_custom_ami ? 1 : 0
   most_recent = true
   owners      = ["self"]
   filter {
@@ -170,6 +172,21 @@ data "aws_ami" "datasync" {
   filter {
     name   = "state"
     values = ["available"]
+  }
+}
+
+data "aws_ami" "ubuntu" {
+  count       = var.use_custom_ami ? 0 : 1
+  most_recent = true
+  owners      = ["099720109477"]
+  filter {
+    name   = "name"
+    values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-*"]
+  }
+
+  filter {
+    name   = "virtualization-type"
+    values = ["hvm"]
   }
 }
 
@@ -222,9 +239,9 @@ resource "aws_iam_instance_profile" "iam_instance_profile" {
 module "efs_mount_instance" {
   source                      = "./modules/ec2"
   name                        = "efs-mount-instance"
-  ami_id                      = data.aws_ami.datasync.id
+  ami_id                      = var.use_custom_ami ? data.aws_ami.datasync[0].id : data.aws_ami.ubuntu[0].id
   instance_type               = "t3.micro"
-  key_name                    = "mohitd"
+  key_name                    = var.key_name
   associate_public_ip_address = false
   user_data = templatefile("${path.module}/scripts/user_data.sh", {
     efs_id = module.efs.id

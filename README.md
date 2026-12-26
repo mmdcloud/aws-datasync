@@ -170,24 +170,27 @@ Amazon S3 Console showing the destination bucket `destination-bucket-e07653c2` c
 
 ```
 .
-├── README.md                      # Comprehensive documentation and visual walkthrough
-├── screenshots/                   # Verification screenshots from live AWS deployment
-└── terraform/                     # Complete Terraform codebase
-    ├── provider.tf                # AWS provider configuration
-    ├── terraform.tfvars           # Environment variable definitions
-    ├── variables.tf               # Input variable declarations
-    ├── main.tf                    # Core orchestration (VPC, EFS, DataSync, EC2, S3)
-    ├── outputs.tf                 # Actionable outputs and operational commands
+├── .github/workflows/terraform.yml  # CI pipeline (fmt, validate, Trivy security scan)
+├── LICENSE                          # MIT License
+├── README.md                        # Comprehensive documentation and visual walkthrough
+├── screenshots/                     # Verification screenshots from live AWS deployment
+└── terraform/                       # Complete Terraform codebase
+    ├── provider.tf                  # AWS provider & S3 remote backend template
+    ├── terraform.tfvars             # Environment variable definitions
+    ├── variables.tf                 # Input variable declarations
+    ├── main.tf                      # Core orchestration (VPC, EFS, DataSync, EC2, S3)
+    ├── outputs.tf                   # Actionable outputs and operational commands
     ├── scripts/
-    │   └── user_data.sh           # Resilient EC2 mount and file generator script
+    │   └── user_data.sh             # Resilient EC2 mount and file generator script
     └── modules/
-        ├── vpc/                   # Custom VPC with public/private subnets & endpoints
-        ├── efs/                   # Amazon EFS with mount targets
-        ├── ec2/                   # EC2 instance with IAM role
-        ├── s3/                    # S3 bucket with versioning & policies
-        ├── datasync/              # AWS DataSync task and locations
-        ├── iam/                   # Least-privilege IAM roles and policies
-        └── security-groups/       # Security groups for EFS, EC2, and DataSync
+        ├── vpc/                     # VPC, S3 Gateway Endpoint & optional SSM Interface Endpoints
+        ├── efs/                     # EFS, mount targets, backup/FS policies, replication, AP
+        ├── ec2/                     # Hardened EC2 instance (IMDSv2 + encrypted root EBS)
+        ├── s3/                      # S3 bucket (Public Access Block, SSE, versioning, policy)
+        ├── datasync/                # AWS DataSync task and locations
+        ├── cloudwatch/              # CloudWatch log group for DataSync transfer logs
+        ├── iam/                     # Least-privilege IAM roles and policies
+        └── security-groups/         # Scoped security groups for EFS and DataSync
 ```
 
 ---
@@ -215,6 +218,14 @@ region          = "ap-south-1"
 azs             = ["ap-south-1a", "ap-south-1b", "ap-south-1c"]
 public_subnets  = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
 private_subnets = ["10.0.4.0/24", "10.0.5.0/24", "10.0.6.0/24"]
+
+# If you haven't created a pre-baked custom AMI (`datasync-ami*`) with nfs-common,
+# fall back to stock Ubuntu 22.04 and enable a temporary NAT Gateway for apt-get:
+# use_custom_ami     = false
+# enable_nat_gateway = true
+
+# Optional: enable private SSM Session Manager access without a NAT Gateway:
+# enable_ssm_endpoints = true
 ```
 
 ### 3. Initialize & Deploy
@@ -240,9 +251,15 @@ terraform apply -auto-approve
 |---|---|---|---|
 | `region` | AWS region to deploy into | `string` | `"ap-south-1"` |
 | `azs` | List of Availability Zones | `list(string)` | `["ap-south-1a", "ap-south-1b", "ap-south-1c"]` |
-| `public_subnets` | Public subnet CIDRs (for NAT Gateway) | `list(string)` | `["10.0.1.0/24", ...]` |
+| `public_subnets` | Public subnet CIDRs | `list(string)` | `["10.0.1.0/24", ...]` |
 | `private_subnets` | Private subnet CIDRs (EC2, EFS, DataSync) | `list(string)` | `["10.0.4.0/24", ...]` |
+| `use_custom_ami` | Use custom AMI (`ami_name`) instead of stock Ubuntu 22.04 | `bool` | `true` |
 | `ami_name` | Name or wildcard of custom AMI for EC2 mount instance | `string` | `"datasync-ami*"` |
+| `key_name` | Optional EC2 SSH key pair name (`null` when not using SSH) | `string` | `null` |
+| `enable_nat_gateway` | Enable NAT Gateway (only needed if `use_custom_ami = false`) | `bool` | `false` |
+| `enable_ssm_endpoints` | Add SSM VPC Interface Endpoints for private SSM without NAT | `bool` | `false` |
+| `bucket_force_destroy` | Allow destroying a non-empty destination S3 bucket | `bool` | `false` |
+| `enforce_efs_tls_policy` | Enforce TLS on EFS via policy (requires `amazon-efs-utils`) | `bool` | `false` |
 | `datasync_auto_start` | Automatically trigger task execution on apply | `bool` | `true` |
 | `datasync_wait_seconds` | Wait time for EC2 user_data before DataSync start | `number` | `180` |
 
@@ -252,10 +269,10 @@ terraform apply -auto-approve
 
 The DataSync task is configured in `terraform/main.tf` with the following enterprise settings:
 
-- **Verification Mode**: `ONLY_FILES_TRANSFERRED` (or `POINT_IN_TIME_CONSISTENT`)
+- **Verification Mode**: `ONLY_FILES_TRANSFERRED`
 - **Preserve Deleted Files**: `PRESERVE`
-- **POSIX Permissions**: `PRESERVE`
-- **Preserve Timestamps**: `PRESERVE`
+- **POSIX Permissions / UID / GID**: `NONE`
+- **Modification Time (`mtime`)**: `PRESERVE`
 - **In-Transit Encryption**: `TLS1_2`
 - **Log Level**: `TRANSFER` (Full transfer logs sent to CloudWatch)
 
@@ -291,13 +308,16 @@ aws s3 ls s3://<destination-bucket-name>/ --region ap-south-1
 
 ## Security & Best Practices
 
-1. **Zero Public Ingress**: The EC2 instance and EFS mount targets reside in private subnets with no public IP.
-2. **SSM Session Manager**: No SSH keys, no bastion hosts, and no open port 22 in security groups.
-3. **VPC Gateway Endpoint for S3**: All S3 traffic remains within AWS's internal private network, eliminating internet egress costs and external exposure.
-4. **Least-Privilege IAM Roles**:
-   - `datasync_s3_role`: Restricted to Put/Get/List on the specific destination bucket.
-   - `datasync_efs_role`: Restricted to ClientMount, ClientWrite, and Describe on the EFS file system.
-   - `ec2_instance_role`: Attached with `AmazonSSMManagedInstanceCore` for Session Manager operations.
+1. **Zero Public Ingress & Private Subnets**: EC2 (`associate_public_ip_address = false`), EFS mount targets, and DataSync ENIs live in private subnets with `map_public_ip_on_launch = false` and `enable_nat_gateway = false`.
+2. **Tight Security Groups**: `efs_sg` accepts TCP `2049` only from `datasync_sg` and itself (`self = true`); SSH port `22` is closed, and outbound rules are scoped to required ports (`2049/tcp`, `443/tcp`, VPC DNS `53`).
+3. **EC2 & Filesystem Hardening**: IMDSv2 is enforced (`http_tokens = "required"`), root `gp3` EBS volumes are encrypted, and `/mnt/efs` test files use `750`/`640` permissions.
+4. **S3 & EFS Data Protection**: Destination S3 bucket enables Public Access Block (all 4 flags), SSE (`AES256`), versioning, `DenyInsecureTransport` (`aws:SecureTransport = false`), and `bucket_force_destroy = false`; EFS enables encryption at rest and AWS Backup (`enable_backup_policy = true`).
+5. **VPC Endpoints**: S3 Gateway VPC Endpoint keeps DataSync → S3 transfers on AWS's private backbone; optional `enable_ssm_endpoints = true` enables private `aws ssm start-session` without a NAT Gateway.
+6. **Least-Privilege IAM Roles**:
+   - `s3_access_role`: Restricted to required S3 actions on the specific destination bucket.
+   - `instance_profile_role`: Restricted to EFS client/describe actions on `module.efs.arn` plus `AmazonSSMManagedInstanceCore`.
+   - `datasync_logs_policy`: Scoped strictly to `/aws/datasync/efs-to-s3-sync`.
+7. **Remote State**: Includes an encrypted `backend "s3"` template (`encrypt = true`, `use_lockfile = true`) in `terraform/provider.tf`.
 
 ---
 

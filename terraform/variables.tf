@@ -32,10 +32,34 @@ variable "datasync_wait_seconds" {
   default     = 180
 }
 
+variable "use_custom_ami" {
+  description = "Use pre-baked custom AMI (ami_name) so NAT Gateway is not needed; set false to use stock Ubuntu 22.04"
+  type        = bool
+  default     = true
+}
+
 variable "ami_name" {
   description = "Name or wildcard pattern of the custom AMI to use for the EC2 mount instance"
   type        = string
   default     = "datasync-ami*"
+}
+
+variable "key_name" {
+  description = "Optional EC2 SSH key pair name (leave null when not using SSH)"
+  type        = string
+  default     = null
+}
+
+variable "enable_nat_gateway" {
+  description = "Enable NAT Gateway for outbound internet from private subnets (needed only when use_custom_ami is false)"
+  type        = bool
+  default     = false
+}
+
+variable "enable_ssm_endpoints" {
+  description = "Create SSM VPC Interface Endpoints (ssm, ssmmessages, ec2messages) for private Session Manager without a NAT Gateway"
+  type        = bool
+  default     = false
 }
 
 variable "bucket_force_destroy" {

@@ -1,5 +1,13 @@
 data "aws_region" "current" {}
 
+locals {
+  ssm_services = var.enable_ssm_endpoints ? toset([
+    "ssm",
+    "ssmmessages",
+    "ec2messages"
+  ]) : toset([])
+}
+
 module "vpc" {
   source                  = "terraform-aws-modules/vpc/aws"
   version                 = "~> 5.0"
@@ -26,6 +34,45 @@ resource "aws_vpc_endpoint" "s3" {
   tags = merge(
     {
       Name = "${var.vpc_name}-s3-endpoint"
+    },
+    var.tags
+  )
+}
+
+resource "aws_security_group" "ssm_endpoints" {
+  count       = var.enable_ssm_endpoints ? 1 : 0
+  name        = "${var.vpc_name}-ssm-endpoints-sg"
+  description = "Allow HTTPS from VPC CIDR to SSM VPC Interface Endpoints"
+  vpc_id      = module.vpc.vpc_id
+
+  ingress {
+    description = "HTTPS from VPC CIDR"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr]
+  }
+
+  tags = merge(
+    {
+      Name = "${var.vpc_name}-ssm-endpoints-sg"
+    },
+    var.tags
+  )
+}
+
+resource "aws_vpc_endpoint" "ssm" {
+  for_each            = local.ssm_services
+  vpc_id              = module.vpc.vpc_id
+  service_name        = "com.amazonaws.${data.aws_region.current.name}.${each.key}"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = slice(module.vpc.private_subnets, 0, 1)
+  security_group_ids  = [aws_security_group.ssm_endpoints[0].id]
+  private_dns_enabled = true
+
+  tags = merge(
+    {
+      Name = "${var.vpc_name}-${each.key}-endpoint"
     },
     var.tags
   )
